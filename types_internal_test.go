@@ -250,6 +250,73 @@ func TestReadCoder(t *testing.T) {
 	}
 }
 
+// testFolderChain returns a folder of n copy coders, each one fed by the
+// next.
+func testFolderChain(n byte) []byte {
+	f := make([]byte, 0, 4*int(n))
+	f = append(f, n)
+
+	for range n {
+		f = append(f, 0x01, 0x00)
+	}
+
+	for i := range n - 1 {
+		f = append(f, i+1, i)
+	}
+
+	return f
+}
+
+func TestReadFolder(t *testing.T) {
+	t.Parallel()
+
+	tables := []struct {
+		name    string
+		folder  []byte
+		coders  int
+		wantErr error
+	}{
+		{
+			name:   "one coder",
+			folder: testFolderChain(1),
+			coders: 1,
+		},
+		{
+			name:   "most coders",
+			folder: testFolderChain(maxCoders),
+			coders: maxCoders,
+		},
+		{
+			name:    "too many coders",
+			folder:  testFolderChain(maxCoders + 1),
+			wantErr: errTooManyCoders,
+		},
+		{
+			name: "too many input streams",
+			// One copy coder with 65 input streams and one output
+			folder:  []byte{0x01, 0x11, 0x00, maxCoders + 1, 0x01},
+			wantErr: errTooManyCoders,
+		},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			t.Parallel()
+
+			f, err := readFolder(bufio.NewReader(bytes.NewReader(table.folder)))
+
+			if table.wantErr != nil {
+				assert.ErrorIs(t, err, table.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Len(t, f.coder, table.coders)
+		})
+	}
+}
+
 //nolint:funlen
 func TestReadFilesInfo(t *testing.T) {
 	t.Parallel()

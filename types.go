@@ -61,7 +61,13 @@ var (
 	errInvalidPackedStream    = errors.New("sevenzip: invalid packed stream")
 	errMissingPackInfo        = errors.New("sevenzip: missing pack info")
 	errPackStreamMismatch     = errors.New("sevenzip: number of folder and pack streams do not match")
+	errTooManyCoders          = errors.New("sevenzip: too many coders in folder")
 )
+
+// maxCoders is the most coders, and the most streams into them, that a folder
+// can have. These are the limits 7-Zip applies, a folder it writes has at most
+// a handful of coders.
+const maxCoders = 64
 
 func checkUint64(v uint64, nonZero bool) error {
 	if nonZero && v == 0 {
@@ -317,6 +323,12 @@ func readFolder(r util.Reader) (*folder, error) {
 		return nil, err
 	}
 
+	// Every coder of a folder is built when a file in it is opened, each
+	// with its own buffers, so the count can't be left to the archive
+	if coders > maxCoders {
+		return nil, errTooManyCoders
+	}
+
 	f.coder = make([]*coder, 0, min(coders, 16))
 
 	for range coders {
@@ -329,6 +341,10 @@ func readFolder(r util.Reader) (*folder, error) {
 
 		f.in += coder.in
 		f.out += coder.out
+
+		if f.in > maxCoders {
+			return nil, errTooManyCoders
+		}
 	}
 
 	if err := checkUint64(f.in, true); err != nil {
