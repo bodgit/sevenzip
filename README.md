@@ -59,7 +59,7 @@ You can see that for an archive that contains hundreds of files, extraction can 
 This package contains an optimisation that caches and reuses the underlying compressed stream reader so you don't have to keep starting from the beginning for each file, but it does require you to call `rc.Close()` before extracting the next file.
 So write your code similar to this:
 ```golang
-func extractFile(file *sevenzip.File) error {
+func extractFile(f *sevenzip.File) error {
         rc, err := f.Open()
         if err != nil {
                 return err
@@ -118,6 +118,91 @@ This achieves a 50% speed improvement with the LZMA SDK archive, but it very muc
 
 In general, don't try and extract the files in a different order compared to the natural order within the archive as that will also undo the optimisation.
 The worst scenario would likely be to extract the archive in reverse order.
+
+### Extracting untrusted archives
+
+An archive can declare that a file is much larger than its compressed size, so a tiny archive can expand to fill a disk.
+The reader returned by `sevenzip.File.Open()` never returns more than the file's `sevenzip.FileHeader.UncompressedSize` bytes, so check that before opening each file, and keep a running total for the whole archive.
+
+File names come from the archive too and can contain `..` or absolute paths that point outside the directory you are extracting to.
+Opening the destination with `os.OpenRoot()` stops any file from being created outside of it.
+
+For example:
+```golang
+const (
+        maxFileSize  = 1 << 30 // 1 GiB per file
+        maxTotalSize = 4 << 30 // 4 GiB for the whole archive
+)
+
+var errTooLarge = errors.New("archive too large")
+
+func extractFile(root *os.Root, f *sevenzip.File) error {
+        if f.FileInfo().IsDir() {
+                return root.MkdirAll(f.Name, 0o755)
+        }
+
+        if dir := filepath.Dir(f.Name); dir != "." {
+                if err := root.MkdirAll(dir, 0o755); err != nil {
+                        return err
+                }
+        }
+
+        rc, err := f.Open()
+        if err != nil {
+                return err
+        }
+        defer rc.Close()
+
+        w, err := root.Create(f.Name)
+        if err != nil {
+                return err
+        }
+
+        _, err = io.Copy(w, rc)
+
+        return errors.Join(err, w.Close())
+}
+
+func extractArchive(archive, dir string) error {
+        r, err := sevenzip.OpenReader(archive)
+        if err != nil {
+                return err
+        }
+        defer r.Close()
+
+        root, err := os.OpenRoot(dir)
+        if err != nil {
+                return err
+        }
+        defer root.Close()
+
+        var total uint64
+
+        for _, f := range r.File {
+                if f.UncompressedSize > maxFileSize || f.UncompressedSize > maxTotalSize-total {
+                        return fmt.Errorf("%s: %w", f.Name, errTooLarge)
+                }
+
+                total += f.UncompressedSize
+
+                if err = extractFile(root, f); err != nil {
+                        return err
+                }
+        }
+
+        return nil
+}
+```
+Pick limits that suit your application.
+If you only need some of the contents, `io.LimitReader` can bound how much you read of any one file instead.
+
+Some other things to bear in mind:
+
+* Decompressing uses CPU and memory as well as disk; if you process archives from untrusted sources, consider doing so with a timeout or in a separate process with resource limits.
+* An archive can contain a very large number of files, so check `len(r.File)` if that matters to you.
+* `sevenzip.FileHeader.Name` is the name exactly as stored in the archive and can use either `/` or `\` as a separator. The `fs.FS` interface presents cleaned names using `/` instead, so walking the archive with `fs.WalkDir()` can be simpler.
+
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 
 ### Detecting the wrong password
 
