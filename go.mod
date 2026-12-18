@@ -12,7 +12,7 @@ require (
 	github.com/spf13/afero v1.16.1
 	github.com/stangelandcl/ppmd v0.1.1
 	github.com/stretchr/testify v1.12.1
-	github.com/ulikunitz/xz v0.5.17
+	github.com/ulikunitz/xz v0.5.18
 	go4.org v0.0.0-20261028031214-ed6929a230fe
 	golang.org/x/sync v0.24.0
 	golang.org/x/text v0.43.0
