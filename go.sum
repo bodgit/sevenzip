@@ -13,8 +13,8 @@ github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc14
 github.com/pierrec/lz4/v4 v4.1.35 h1:gb6cKNrUwWd1R9W3Vo5o+ahQ61JgPMQmNJQqPkmrW7I=
 github.com/pierrec/lz4/v4 v4.1.35/go.mod h1:R7aiqKav9M7+k1JW19D7y7rcavDvw9Te/YTdFJyNXBs=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-github.com/spf13/afero v1.15.0 h1:b/YBCLWAJdFWJTN9cLhiXXcD7mzKn9Dm86dNnfyQw1I=
-github.com/spf13/afero v1.15.0/go.mod h1:NC2ByUVxtQs4b3sIUphxK0NioZnmxgyCrfzeuq8lxMg=
+github.com/spf13/afero v1.16.1 h1:3J6xR0LbGJ/XS0gcwrRzUK5vLGQFbt6PmO/VeWtx3jQ=
+github.com/spf13/afero v1.16.1/go.mod h1:0S9JUKNk8IUgcjRxCWaBZ//MdQXBtIrpRlWFRhSM0/o=
 github.com/stangelandcl/ppmd v0.1.1 h1:c25QazhlWUn5nmR1QOzafKhQxBicAr7GGCKER2aJ8H8=
 github.com/stangelandcl/ppmd v0.1.1/go.mod h1:Rrv7M+/2P5jYr/GMLhBl7Ug3uJ1bUiVzr5LbbaV6xgY=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
