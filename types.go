@@ -149,6 +149,9 @@ func readBool(r io.ByteReader, count uint64) ([]bool, error) {
 	return defined, nil
 }
 
+// readOptionalBool returns which of count items are defined. When they all
+// are, a single byte says so and nil is returned rather than a slice of count
+// values, as nothing else in the archive has backed that count yet.
 func readOptionalBool(r io.ByteReader, count uint64) ([]bool, error) {
 	if err := checkUint64(count, true); err != nil {
 		return nil, err
@@ -163,12 +166,13 @@ func readOptionalBool(r io.ByteReader, count uint64) ([]bool, error) {
 		return readBool(r, count)
 	}
 
-	defined := make([]bool, count)
-	for i := range defined {
-		defined[i] = true
-	}
+	return nil, nil
+}
 
-	return defined, nil
+// isDefined reports whether item i is defined in the result of
+// readOptionalBool.
+func isDefined(defined []bool, i uint64) bool {
+	return defined == nil || defined[i]
 }
 
 func readSizes(r io.ByteReader, count uint64) ([]uint64, error) {
@@ -203,14 +207,19 @@ func readCRC(r util.Reader, count uint64) ([]uint32, error) {
 		return nil, err
 	}
 
-	crcs := make([]uint32, count)
+	// Grow with the data read rather than trusting the count, see readBool
+	crcs := make([]uint32, 0, min(count, 1024))
 
-	for i := range defined {
-		if defined[i] {
-			if err := binary.Read(r, binary.LittleEndian, &crcs[i]); err != nil {
+	for i := range count {
+		var crc uint32
+
+		if isDefined(defined, i) {
+			if err := binary.Read(r, binary.LittleEndian, &crc); err != nil {
 				return nil, fmt.Errorf("readCRC: Read error: %w", err)
 			}
 		}
+
+		crcs = append(crcs, crc)
 	}
 
 	return crcs, nil
@@ -709,17 +718,22 @@ func readTimes(r util.Reader, count uint64) ([]time.Time, error) {
 		return nil, errors.New("sevenzip: TODO readTimes external") //nolint:err113
 	}
 
-	times := make([]time.Time, count)
+	// Grow with the data read rather than trusting the count, see readBool
+	times := make([]time.Time, 0, min(count, 1024))
 
-	for i := range defined {
-		if defined[i] {
+	for i := range count {
+		var t time.Time
+
+		if isDefined(defined, i) {
 			var ft windows.Filetime
 			if err := binary.Read(r, binary.LittleEndian, &ft); err != nil {
 				return nil, fmt.Errorf("readTimes: Read error: %w", err)
 			}
 
-			times[i] = time.Unix(0, ft.Nanoseconds()).UTC()
+			t = time.Unix(0, ft.Nanoseconds()).UTC()
 		}
+
+		times = append(times, t)
 	}
 
 	return times, nil
@@ -769,7 +783,8 @@ func readNames(r util.Reader, count, length uint64) ([]string, error) {
 	scanner := bufio.NewScanner(transform.NewReader(io.LimitReader(r, int64(length-1)), utf16le.NewDecoder())) //nolint:gosec,lll
 	scanner.Split(splitNull)
 
-	names, i := make([]string, 0, count), uint64(0)
+	// Grow with the data read rather than trusting the count, see readBool
+	names, i := make([]string, 0, min(count, 1024)), uint64(0)
 	for scanner.Scan() {
 		names = append(names, scanner.Text())
 		i++
@@ -815,21 +830,29 @@ func readAttributes(r util.Reader, count uint64) ([]uint32, error) {
 		return nil, errors.New("sevenzip: TODO readAttributes external") //nolint:err113
 	}
 
-	attributes := make([]uint32, count)
+	// Grow with the data read rather than trusting the count, see readBool
+	attributes := make([]uint32, 0, min(count, 1024))
 
-	for i := range defined {
-		if defined[i] {
-			if err := binary.Read(r, binary.LittleEndian, &attributes[i]); err != nil {
+	for i := range count {
+		var attribute uint32
+
+		if isDefined(defined, i) {
+			if err := binary.Read(r, binary.LittleEndian, &attribute); err != nil {
 				return nil, fmt.Errorf("readAttributes: Read error: %w", err)
 			}
 		}
+
+		attributes = append(attributes, attribute)
 	}
 
 	return attributes, nil
 }
 
+// readFilesInfo reads the properties of the files. streams is the number of
+// streams found in the archive, each one being the content of a file.
+//
 //nolint:cyclop,funlen,gocognit,gocyclo
-func readFilesInfo(r util.Reader) (*filesInfo, error) {
+func readFilesInfo(r util.Reader, streams uint64) (*filesInfo, error) {
 	f := new(filesInfo)
 
 	files, err := readUint64Bounded(r, true)
@@ -837,7 +860,16 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 		return nil, err
 	}
 
-	f.file = make([]FileHeader, files)
+	// The number of files is only a claim until the archive backs it, so
+	// the file headers aren't allocated up front: a few bytes could
+	// otherwise ask for gigabytes. They are allocated once a property has
+	// supplied data for every file, at least one bit each, or failing that
+	// once every file is known to have a stream.
+	alloc := func() {
+		if f.file == nil {
+			f.file = make([]FileHeader, files)
+		}
+	}
 
 	var emptyStreams uint64
 
@@ -867,6 +899,8 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 				return nil, err
 			}
 
+			alloc()
+
 			for i := range f.file {
 				f.file[i].isEmptyStream = empty[i]
 
@@ -879,6 +913,8 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 			if err != nil {
 				return nil, err
 			}
+
+			alloc()
 
 			j := 0
 
@@ -894,6 +930,8 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 				return nil, err
 			}
 
+			alloc()
+
 			for i, t := range times {
 				f.file[i].Created = t
 			}
@@ -902,6 +940,8 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 			if err != nil {
 				return nil, err
 			}
+
+			alloc()
 
 			for i, t := range times {
 				f.file[i].Accessed = t
@@ -912,6 +952,8 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 				return nil, err
 			}
 
+			alloc()
+
 			for i, t := range times {
 				f.file[i].Modified = t
 			}
@@ -921,6 +963,8 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 				return nil, err
 			}
 
+			alloc()
+
 			for i, n := range names {
 				f.file[i].Name = n
 			}
@@ -929,6 +973,8 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 			if err != nil {
 				return nil, err
 			}
+
+			alloc()
 
 			for i, a := range attributes {
 				f.file[i].Attributes = a
@@ -946,6 +992,16 @@ func readFilesInfo(r util.Reader) (*filesInfo, error) {
 		if r.n != 0 {
 			return nil, errPropertyLength
 		}
+	}
+
+	if f.file == nil {
+		// No property described the files, so none of them is an
+		// empty stream and each one must have a stream of its own
+		if files != streams {
+			return nil, errStreamMismatch
+		}
+
+		alloc()
 	}
 
 	return f, nil
@@ -1066,7 +1122,7 @@ func readHeader(r util.Reader) (*header, error) {
 	}
 
 	if id == idFilesInfo {
-		if h.filesInfo, err = readFilesInfo(r); err != nil {
+		if h.filesInfo, err = readFilesInfo(r, h.streamsInfo.streams()); err != nil {
 			return nil, err
 		}
 
@@ -1113,9 +1169,18 @@ func (h *header) checkStreams() error {
 		}
 	}
 
+	if files != h.streamsInfo.streams() {
+		return errStreamMismatch
+	}
+
+	return nil
+}
+
+// streams returns the number of streams in the archive.
+func (si *streamsInfo) streams() uint64 {
 	var streams uint64
 
-	switch si := h.streamsInfo; {
+	switch {
 	case si == nil || si.unpackInfo == nil:
 	case si.subStreamsInfo != nil:
 		for _, n := range si.subStreamsInfo.streams {
@@ -1126,11 +1191,7 @@ func (h *header) checkStreams() error {
 		streams = uint64(len(si.unpackInfo.folder))
 	}
 
-	if files != streams {
-		return errStreamMismatch
-	}
-
-	return nil
+	return streams
 }
 
 func readEncodedHeader(r util.Reader) (*header, error) {

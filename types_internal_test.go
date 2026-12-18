@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"runtime"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -326,7 +327,7 @@ func TestReadFilesInfo(t *testing.T) {
 
 			b := slices.Concat([]byte{0x01}, table.property, name, []byte{idEnd})
 
-			f, err := readFilesInfo(bufio.NewReader(bytes.NewReader(b)))
+			f, err := readFilesInfo(bufio.NewReader(bytes.NewReader(b)), 1)
 
 			if table.wantErr != nil {
 				assert.ErrorIs(t, err, table.wantErr)
@@ -339,6 +340,77 @@ func TestReadFilesInfo(t *testing.T) {
 			assert.Equal(t, "a", f.file[0].Name)
 		})
 	}
+}
+
+// A header can declare any number of files in a few bytes. Nothing is
+// allocated for them until the archive supplies data for that many files.
+//
+//nolint:paralleltest // measures the memory allocated
+func TestReadFilesInfoUnbackedCount(t *testing.T) {
+	// 3,000,000 files
+	files := []byte{0xe0, 0xc0, 0xc6, 0x2d}
+
+	tables := []struct {
+		name     string
+		property []byte
+		wantErr  error
+	}{
+		{
+			name:    "no property",
+			wantErr: errStreamMismatch,
+		},
+		{
+			name:     "empty stream",
+			property: []byte{idEmptyStream, 0x01, 0x80},
+			wantErr:  io.EOF,
+		},
+		{
+			name: "modified time",
+			// All defined, not external, one 64-bit time
+			property: []byte{idMTime, 0x0a, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+			wantErr:  io.EOF,
+		},
+		{
+			name: "attributes",
+			// All defined, not external, one 32-bit value
+			property: []byte{idWinAttributes, 0x06, 0x01, 0x00, 0x20, 0x00, 0x00, 0x00},
+			wantErr:  io.EOF,
+		},
+		{
+			name:     "name",
+			property: []byte{idName, 0x05, 0x00, 'a', 0x00, 0x00, 0x00},
+			wantErr:  errWrongNumberOfFilenames,
+		},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			b := slices.Concat(files, table.property, []byte{idEnd})
+
+			var before, after runtime.MemStats
+
+			runtime.ReadMemStats(&before)
+
+			_, err := readFilesInfo(bufio.NewReader(bytes.NewReader(b)), 0)
+
+			runtime.ReadMemStats(&after)
+
+			require.ErrorIs(t, err, table.wantErr)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+		})
+	}
+}
+
+// Without any property, every file has a stream of its own.
+func TestReadFilesInfoNoProperty(t *testing.T) {
+	t.Parallel()
+
+	f, err := readFilesInfo(bufio.NewReader(bytes.NewReader([]byte{0x02, idEnd})), 2)
+	require.NoError(t, err)
+	assert.Len(t, f.file, 2)
+
+	_, err = readFilesInfo(bufio.NewReader(bytes.NewReader([]byte{0x02, idEnd})), 1)
+	assert.ErrorIs(t, err, errStreamMismatch)
 }
 
 func TestReadArchiveProperties(t *testing.T) {
