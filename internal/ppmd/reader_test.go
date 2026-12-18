@@ -18,7 +18,12 @@ func (dummyReadCloser) Close() error {
 }
 
 // Random data, which the decoder reads as an invalid model and panics on.
-const corruptStream = "009d2420134537cd6d02282e0981e140232a4a87383a21d1845c408ad757043813032a0bd5a30dcca6e3aa2df04715d879279a96879a4f3690ac2025a60c7db15e0501ebc34b734355fe4a059bd3899d920e95f1c46d432f9b08e64d7f9b38965d5a77a7ac183c3833e1a3425ead69d4f975012fd1a49ed832f69e6e9c63b453ec"
+const corruptStream = "" +
+	"009d2420134537cd6d02282e0981e140232a4a87383a21d1845c408ad7570438" +
+	"13032a0bd5a30dcca6e3aa2df04715d879279a96879a4f3690ac2025a60c7db1" +
+	"5e0501ebc34b734355fe4a059bd3899d920e95f1c46d432f9b08e64d7f9b3896" +
+	"5d5a77a7ac183c3833e1a3425ead69d4f975012fd1a49ed832f69e6e9c63b453" +
+	"ec"
 
 func TestReadCorruptStream(t *testing.T) {
 	data, err := hex.DecodeString(corruptStream)
