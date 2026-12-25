@@ -3,6 +3,8 @@ package sevenzip
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"io"
 	"slices"
 	"testing"
@@ -390,5 +392,287 @@ func TestReadArchiveProperties(t *testing.T) {
 			require.Len(t, h.filesInfo.file, 1)
 			assert.Equal(t, uint64(10), h.filesInfo.file[0].UncompressedSize)
 		})
+	}
+}
+
+//nolint:funlen
+func TestReadHeaderSubStreamCRCs(t *testing.T) {
+	t.Parallel()
+
+	// Two folders, each with a single copy coder, unpacking to 10 and 20
+	// bytes respectively, without the trailing idEnd so tests can append
+	// folder CRC definitions.
+	unpackInfo2Body := testUnpackInfo2[:len(testUnpackInfo2)-1]
+
+	tables := []struct {
+		name    string
+		header  []byte
+		sizes   []uint64
+		crcs    []uint32
+		wantErr error
+	}{
+		{
+			name: "single-stream folder CRC in unpack info, multi-stream in substreams",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x00, 0x80, 0x44, 0x33, 0x22, 0x11, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idNumUnpackStream, 0x01, 0x02,
+					idSize, 0x04,
+					idCRC, 0x01, 0x88, 0x77, 0x66, 0x55, 0xcc, 0xbb, 0xaa, 0x99,
+					idEnd,
+				},
+			), 3),
+			sizes: []uint64{10, 4, 16},
+			crcs:  []uint32{0x11223344, 0x55667788, 0x99aabbcc},
+		},
+		{
+			name: "multi-stream in substreams, single-stream folder CRC in unpack info",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x00, 0x40, 0xcc, 0xbb, 0xaa, 0x99, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idNumUnpackStream, 0x02, 0x01,
+					idSize, 0x04,
+					idCRC, 0x01, 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55,
+					idEnd,
+				},
+			), 3),
+			sizes: []uint64{4, 6, 20},
+			crcs:  []uint32{0x11223344, 0x55667788, 0x99aabbcc},
+		},
+		{
+			name: "all folders have unpack CRC, multi-stream folder uses substream CRCs",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x01, 0x44, 0x33, 0x22, 0x11, 0xef, 0xbe, 0xad, 0xde, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idNumUnpackStream, 0x01, 0x02,
+					idSize, 0x04,
+					idCRC, 0x01, 0x88, 0x77, 0x66, 0x55, 0xcc, 0xbb, 0xaa, 0x99,
+					idEnd,
+				},
+			), 3),
+			sizes: []uint64{10, 4, 16},
+			crcs:  []uint32{0x11223344, 0x55667788, 0x99aabbcc},
+		},
+		{
+			name: "single-stream folder without unpack CRC uses substream CRC",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x00, 0x40, 0x88, 0x77, 0x66, 0x55, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idCRC, 0x01, 0x44, 0x33, 0x22, 0x11,
+					idEnd,
+				},
+			), 2),
+			sizes: []uint64{10, 20},
+			crcs:  []uint32{0x11223344, 0x55667788},
+		},
+		{
+			name: "zero unpack CRC still counts as defined",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idNumUnpackStream, 0x01, 0x02,
+					idSize, 0x04,
+					idCRC, 0x01, 0x88, 0x77, 0x66, 0x55, 0xcc, 0xbb, 0xaa, 0x99,
+					idEnd,
+				},
+			), 3),
+			sizes: []uint64{10, 4, 16},
+			crcs:  []uint32{0x00000000, 0x55667788, 0x99aabbcc},
+		},
+		{
+			name: "partial substream CRC bitmask with single-stream unpack CRC",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x00, 0x80, 0x44, 0x33, 0x22, 0x11, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idNumUnpackStream, 0x01, 0x02,
+					idSize, 0x04,
+					idCRC, 0x00, 0x40, 0xcc, 0xbb, 0xaa, 0x99,
+					idEnd,
+				},
+			), 3),
+			sizes: []uint64{10, 4, 16},
+			crcs:  []uint32{0x11223344, 0, 0x99aabbcc},
+		},
+		{
+			name: "no substream CRCs preserves single-stream unpack CRC",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x00, 0x80, 0x44, 0x33, 0x22, 0x11, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idNumUnpackStream, 0x01, 0x02,
+					idSize, 0x04,
+					idEnd,
+				},
+			), 3),
+			sizes: []uint64{10, 4, 16},
+			crcs:  []uint32{0x11223344, 0, 0},
+		},
+		{
+			name: "empty folder before multi-stream folder",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x00, 0x80, 0xef, 0xbe, 0xad, 0xde, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idNumUnpackStream, 0x00, 0x02,
+					idSize, 0x04,
+					idCRC, 0x01, 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55,
+					idEnd,
+				},
+			), 2),
+			sizes: []uint64{4, 16},
+			crcs:  []uint32{0x11223344, 0x55667788},
+		},
+		{
+			name: "unexpected substream CRC when all folders have single-stream unpack CRCs",
+			header: testHeader(slices.Concat(
+				testPackInfo2,
+				unpackInfo2Body,
+				[]byte{idCRC, 0x01, 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55, idEnd},
+				[]byte{
+					idSubStreamsInfo,
+					idCRC, 0x01,
+					idEnd,
+				},
+			), 2),
+			wantErr: errUint64NonZero,
+		},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, err := readHeader(bufio.NewReader(bytes.NewReader(table.header)))
+
+			if table.wantErr != nil {
+				assert.ErrorIs(t, err, table.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+
+			sizes := make([]uint64, 0, len(h.filesInfo.file))
+			crcs := make([]uint32, 0, len(h.filesInfo.file))
+
+			for _, f := range h.filesInfo.file {
+				sizes = append(sizes, f.UncompressedSize)
+				crcs = append(crcs, f.CRC32)
+			}
+
+			assert.Equal(t, table.sizes, sizes)
+			assert.Equal(t, table.crcs, crcs)
+		})
+	}
+}
+
+//nolint:funlen
+func TestNewReaderSubStreamCRCs(t *testing.T) {
+	t.Parallel()
+
+	// Build a valid 7-zip archive with two copy folders:
+	//   - folder 0: 1 file ("a", 10 bytes), CRC stored in UnpackInfo
+	//   - folder 1: 2 files ("b" 4 bytes, "c" 16 bytes), CRCs stored in SubStreamsInfo
+	fileA := []byte("0123456789")
+	fileB := []byte("abcd")
+	fileC := []byte("efghijklmnopqrst")
+	payload := slices.Concat(fileA, fileB, fileC)
+
+	crcA := crc32.ChecksumIEEE(fileA)
+	crcB := crc32.ChecksumIEEE(fileB)
+	crcC := crc32.ChecksumIEEE(fileC)
+
+	unpackInfo2Body := testUnpackInfo2[:len(testUnpackInfo2)-1]
+
+	hdr := slices.Concat(
+		[]byte{idHeader, idMainStreamsInfo},
+		testPackInfo2,
+		unpackInfo2Body,
+		[]byte{idCRC, 0x00, 0x80},
+		binary.LittleEndian.AppendUint32(nil, crcA),
+		[]byte{idEnd},
+		[]byte{
+			idSubStreamsInfo,
+			idNumUnpackStream, 0x01, 0x02,
+			idSize, 0x04,
+			idCRC, 0x01,
+		},
+		binary.LittleEndian.AppendUint32(nil, crcB),
+		binary.LittleEndian.AppendUint32(nil, crcC),
+		[]byte{idEnd, idEnd},
+		[]byte{
+			idFilesInfo, 0x03,
+			idName, 0x0d, 0x00,
+			'a', 0x00, 0x00, 0x00,
+			'b', 0x00, 0x00, 0x00,
+			'c', 0x00, 0x00, 0x00,
+			idEnd, idEnd,
+		},
+	)
+
+	var startHdr [20]byte
+
+	binary.LittleEndian.PutUint64(startHdr[0:8], uint64(len(payload)))
+	binary.LittleEndian.PutUint64(startHdr[8:16], uint64(len(hdr)))
+	binary.LittleEndian.PutUint32(startHdr[16:20], crc32.ChecksumIEEE(hdr))
+
+	archive := slices.Concat(
+		[]byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04},
+		binary.LittleEndian.AppendUint32(nil, crc32.ChecksumIEEE(startHdr[:])),
+		startHdr[:],
+		payload,
+		hdr,
+	)
+
+	r, err := NewReader(bytes.NewReader(archive), int64(len(archive)))
+	require.NoError(t, err)
+	require.Len(t, r.File, 3)
+
+	want := []struct {
+		name string
+		data []byte
+		crc  uint32
+	}{
+		{"a", fileA, crcA},
+		{"b", fileB, crcB},
+		{"c", fileC, crcC},
+	}
+
+	for i, w := range want {
+		f := r.File[i]
+		assert.Equal(t, w.name, f.Name)
+		assert.Equal(t, w.crc, f.CRC32)
+
+		rc, err := f.Open()
+		require.NoError(t, err)
+
+		got, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+
+		assert.Equal(t, w.data, got)
+		assert.Equal(t, f.CRC32, crc32.ChecksumIEEE(got))
 	}
 }
