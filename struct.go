@@ -186,8 +186,13 @@ func (f *folder) unpackSize() uint64 {
 }
 
 type unpackInfo struct {
-	folder []*folder
-	digest []uint32
+	folder        []*folder
+	digest        []uint32
+	digestDefined []bool
+}
+
+func (u *unpackInfo) hasDigest(folder int) bool {
+	return folder >= 0 && folder < len(u.digestDefined) && u.digestDefined[folder]
 }
 
 type subStreamsInfo struct {
@@ -233,7 +238,7 @@ func (si *streamsInfo) FileFolderAndSize(file int) (int, uint64, uint32) {
 	}
 
 	if streams == 1 {
-		if len(si.unpackInfo.digest) > 0 {
+		if si.unpackInfo.hasDigest(folder) {
 			crc = si.unpackInfo.digest[folder]
 		}
 
@@ -331,7 +336,7 @@ func (si *streamsInfo) folderReader(r io.ReaderAt, folder int, password string) 
 
 	fr := newFolderReadCloser(out[unbound[0]], int64(f.unpackSize()), hasEncryption) //nolint:gosec
 
-	if si.unpackInfo.digest != nil {
+	if si.unpackInfo.hasDigest(folder) {
 		return fr, si.unpackInfo.digest[folder], hasEncryption, nil
 	}
 
