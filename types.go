@@ -589,6 +589,22 @@ func readSubStreamSizes(r util.Reader, sizes []uint64, n, folderSize uint64) ([]
 	return append(sizes, folderSize-total), nil
 }
 
+// countStreams returns the total number of streams in the folders, checking
+// each value first so the total can't overflow.
+func countStreams(streams []uint64) (uint64, error) {
+	var total uint64
+
+	for _, v := range streams {
+		if v > maxStreams-total {
+			return 0, errTooManyStreams
+		}
+
+		total += v
+	}
+
+	return total, nil
+}
+
 //nolint:cyclop,funlen
 func readSubStreamsInfo(r util.Reader, folder []*folder) (*subStreamsInfo, error) {
 	s := new(subStreamsInfo)
@@ -616,15 +632,9 @@ func readSubStreamsInfo(r util.Reader, folder []*folder) (*subStreamsInfo, error
 		}
 	}
 
-	// Count the files in each stream, checking each value first so the
-	// total can't overflow
-	files := uint64(0)
-	for _, v := range s.streams {
-		if v > maxStreams-files {
-			return nil, errTooManyStreams
-		}
-
-		files += v
+	files, err := countStreams(s.streams)
+	if err != nil {
+		return nil, err
 	}
 
 	// Sizes are required if any folder has more than one stream
