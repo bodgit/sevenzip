@@ -345,6 +345,45 @@ func (z *Reader) Open(name string) (iofs.File, error) {
 	return rc.(iofs.File), nil //nolint:forcetypeassert
 }
 
+// decodeHeader decodes the encoded header described by si.
+func (z *Reader) decodeHeader(si *streamsInfo) (h *header, err error) {
+	if si.Folders() != 1 {
+		return nil, errOneHeaderStream
+	}
+
+	size := si.unpackInfo.folder[0].unpackSize()
+	if size > maxHeaderSize {
+		return nil, errHeaderTooLarge
+	}
+
+	fr, crc, encrypted, err := z.folderReader(si, 0)
+	if err != nil {
+		return nil, &ReadError{
+			Encrypted: encrypted,
+			Err:       err,
+		}
+	}
+
+	defer func() {
+		err = errors.Join(err, fr.Close())
+	}()
+
+	// Not every decoder stops at the declared size, so bound it here
+	lr := io.NopCloser(io.LimitReader(fr, int64(size)))
+	if h, err = readEncodedHeader(util.ByteReadCloser(lr)); err != nil {
+		return nil, &ReadError{
+			Encrypted: fr.hasEncryption,
+			Err:       err,
+		}
+	}
+
+	if crc != 0 && !util.CRC32Equal(fr.Checksum(), crc) {
+		return nil, errChecksum
+	}
+
+	return h, nil
+}
+
 func (z *Reader) folderReader(si *streamsInfo, f int) (*folderReadCloser, uint32, bool, error) {
 	// Create a SectionReader covering all of the streams data
 	return si.folderReader(io.NewSectionReader(z.r, z.start, z.end-z.start), f, z.p)
@@ -389,7 +428,7 @@ func findSignature(r io.ReaderAt, search []byte) ([]int64, error) {
 	return offsets, nil
 }
 
-//nolint:cyclop,funlen,gocognit,gocyclo,maintidx
+//nolint:cyclop,funlen,gocognit,gocyclo
 func (z *Reader) init(r io.ReaderAt, size int64) (err error) {
 	h := crc32.NewIEEE()
 	tra := plumbing.TeeReaderAt(r, h)
@@ -479,6 +518,10 @@ func (z *Reader) init(r io.ReaderAt, size int64) (err error) {
 		if streamsInfo, err = readStreamsInfo(br); err != nil {
 			return err
 		}
+
+		if err = streamsInfo.checkPackRange(uint64(z.end - z.start)); err != nil { //nolint:gosec
+			return err
+		}
 	default:
 		return errUnexpectedID
 	}
@@ -497,38 +540,13 @@ func (z *Reader) init(r io.ReaderAt, size int64) (err error) {
 	// If the header was encoded we should have sufficient information now
 	// to decode it
 	if streamsInfo != nil {
-		if streamsInfo.Folders() != 1 {
-			return errOneHeaderStream
+		if header, err = z.decodeHeader(streamsInfo); err != nil {
+			return err
 		}
+	}
 
-		var (
-			fr        *folderReadCloser
-			crc       uint32
-			encrypted bool
-		)
-
-		fr, crc, encrypted, err = z.folderReader(streamsInfo, 0)
-		if err != nil {
-			return &ReadError{
-				Encrypted: encrypted,
-				Err:       err,
-			}
-		}
-
-		defer func() {
-			err = errors.Join(err, fr.Close())
-		}()
-
-		if header, err = readEncodedHeader(util.ByteReadCloser(fr)); err != nil {
-			return &ReadError{
-				Encrypted: fr.hasEncryption,
-				Err:       err,
-			}
-		}
-
-		if crc != 0 && !util.CRC32Equal(fr.Checksum(), crc) {
-			return errChecksum
-		}
+	if err = header.streamsInfo.checkPackRange(uint64(z.end - z.start)); err != nil { //nolint:gosec
+		return err
 	}
 
 	z.si = header.streamsInfo
@@ -541,16 +559,16 @@ func (z *Reader) init(r io.ReaderAt, size int64) (err error) {
 		z.File = make([]*File, 0, len(header.filesInfo.file))
 		j := 0
 
-		for _, fh := range header.filesInfo.file {
-			f := new(File)
+		for i := range header.filesInfo.file {
+			// Point into the parsed files rather than copying them
+			f := &header.filesInfo.file[i]
 			f.zip = z
-			f.FileHeader = fh
 
 			if f.FileHeader.FileInfo().IsDir() && !strings.HasSuffix(f.Name, "/") {
 				f.Name += "/"
 			}
 
-			if !fh.isEmptyStream && !fh.isEmptyFile {
+			if !f.isEmptyStream && !f.isEmptyFile {
 				f.folder, _, _ = header.streamsInfo.FileFolderAndSize(j)
 
 				// Make an exported copy of the folder index

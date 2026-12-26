@@ -3,10 +3,15 @@ package sevenzip
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"io"
+	"math"
+	"runtime"
 	"slices"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -198,6 +203,7 @@ func newShortReader(b []byte) *shortReader {
 	return &shortReader{iotest.OneByteReader(r), r}
 }
 
+//nolint:funlen
 func TestReadCoder(t *testing.T) {
 	t.Parallel()
 
@@ -228,6 +234,19 @@ func TestReadCoder(t *testing.T) {
 			name:    "truncated properties",
 			coder:   []byte{0x23, 0x03, 0x01, 0x01, 0x05, 0x5d, 0x00},
 			wantErr: io.ErrUnexpectedEOF,
+		},
+		{
+			name: "most properties",
+			coder: slices.Concat([]byte{0x21, 0x00}, testNumber(maxCoderProperties),
+				make([]byte, maxCoderProperties)),
+			id:         []byte{0x00},
+			properties: make([]byte, maxCoderProperties),
+		},
+		{
+			name: "too many properties",
+			coder: slices.Concat([]byte{0x21, 0x00}, testNumber(maxCoderProperties+1),
+				make([]byte, maxCoderProperties+1)),
+			wantErr: errCoderPropertiesSize,
 		},
 	}
 
@@ -261,6 +280,7 @@ func TestReadFilesInfo(t *testing.T) {
 	tables := []struct {
 		name     string
 		property []byte
+		empty    bool
 		wantErr  error
 	}{
 		{
@@ -287,6 +307,7 @@ func TestReadFilesInfo(t *testing.T) {
 		{
 			name:     "empty stream and file",
 			property: []byte{idEmptyStream, 0x01, 0x80, idEmptyFile, 0x01, 0x80},
+			empty:    true,
 		},
 		{
 			name: "modified time",
@@ -326,7 +347,13 @@ func TestReadFilesInfo(t *testing.T) {
 
 			b := slices.Concat([]byte{0x01}, table.property, name, []byte{idEnd})
 
-			f, err := readFilesInfo(bufio.NewReader(bytes.NewReader(b)))
+			// The file has a stream unless it's empty
+			streams := uint64(1)
+			if table.empty {
+				streams = 0
+			}
+
+			f, err := readFilesInfo(bufio.NewReader(bytes.NewReader(b)), streams)
 
 			if table.wantErr != nil {
 				assert.ErrorIs(t, err, table.wantErr)
@@ -389,6 +416,375 @@ func TestReadArchiveProperties(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, h.filesInfo.file, 1)
 			assert.Equal(t, uint64(10), h.filesInfo.file[0].UncompressedSize)
+		})
+	}
+}
+
+// testNumber encodes v as a number in a header.
+func testNumber(v uint64) []byte {
+	var (
+		first byte
+		extra []byte
+	)
+
+	for i := range 8 {
+		if v < 1<<(7*(i+1)) {
+			first |= byte(v >> (8 * i)) //nolint:gosec
+
+			break
+		}
+
+		first |= 0x80 >> i
+		extra = append(extra, byte(v>>(8*i))) //nolint:gosec
+	}
+
+	return append([]byte{first}, extra...)
+}
+
+//nolint:gochecknoglobals
+var (
+	// testMaxCount is the largest value allowed for a count in a header.
+	testMaxCount = testNumber(math.MaxUint32)
+	// testMaxFiles is the most files, folders or streams allowed in a
+	// header.
+	testMaxFiles = testNumber(maxFiles)
+)
+
+// testAllocs fails the test if f allocates more than 1 MiB. It mustn't be
+// run in parallel with other tests as they would be counted too.
+func testAllocs(t *testing.T, f func()) {
+	t.Helper()
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+}
+
+// TestReadHeaderAllocations checks that counts in a header that aren't backed
+// by any data don't cause large allocations.
+//
+//nolint:funlen,paralleltest
+func TestReadHeaderAllocations(t *testing.T) {
+	tables := []struct {
+		name    string
+		header  []byte
+		wantErr error
+	}{
+		{
+			name:    "files",
+			header:  slices.Concat([]byte{idFilesInfo}, testMaxFiles, []byte{idEnd, idEnd}),
+			wantErr: errStreamMismatch,
+		},
+		{
+			name:    "empty streams",
+			header:  slices.Concat([]byte{idFilesInfo}, testMaxFiles, []byte{idEmptyStream, 0x7f, 0xff}),
+			wantErr: io.EOF,
+		},
+		{
+			name: "names",
+			header: slices.Concat([]byte{idFilesInfo}, testMaxFiles, []byte{
+				idName, 0x05, 0x00, 'a', 0x00, 0x00, 0x00, idEnd, idEnd,
+			}),
+			wantErr: errWrongNumberOfFilenames,
+		},
+		{
+			name:    "times",
+			header:  slices.Concat([]byte{idFilesInfo}, testMaxFiles, []byte{idMTime, 0x7f, 0x01, 0x00}),
+			wantErr: io.EOF,
+		},
+		{
+			name:    "attributes",
+			header:  slices.Concat([]byte{idFilesInfo}, testMaxFiles, []byte{idWinAttributes, 0x7f, 0x01, 0x00}),
+			wantErr: io.EOF,
+		},
+		{
+			name:    "pack stream digests",
+			header:  slices.Concat([]byte{idMainStreamsInfo, idPackInfo, 0x00}, testMaxFiles, []byte{idCRC, 0x01}),
+			wantErr: io.EOF,
+		},
+		{
+			name: "coder properties",
+			header: slices.Concat([]byte{
+				idMainStreamsInfo, idUnpackInfo, idFolder, 0x01, 0x00, 0x01, 0x21, 0x00,
+			}, testMaxCount),
+			wantErr: errCoderPropertiesSize,
+		},
+		{
+			name: "coders",
+			header: []byte{
+				idMainStreamsInfo, idUnpackInfo, idFolder, 0x01, 0x00, maxCoders + 1,
+			},
+			wantErr: errTooManyCoders,
+		},
+		{
+			name: "coder streams",
+			header: slices.Concat([]byte{
+				idMainStreamsInfo, idUnpackInfo, idFolder, 0x01, 0x00, 0x01, 0x11, 0x00,
+			}, testMaxCount, []byte{0x01}),
+			wantErr: errTooManyCoderStreams,
+		},
+		{
+			name: "substream sizes",
+			header: slices.Concat([]byte{idMainStreamsInfo}, testPackInfo1, testUnpackInfo1, []byte{
+				idSubStreamsInfo, idNumUnpackStream,
+			}, testMaxFiles, []byte{idSize}),
+			wantErr: io.EOF,
+		},
+		{
+			name:    "too many files",
+			header:  slices.Concat([]byte{idFilesInfo}, testNumber(maxFiles+1), []byte{idEnd, idEnd}),
+			wantErr: errTooManyFiles,
+		},
+		{
+			name:    "too many folders",
+			header:  slices.Concat([]byte{idMainStreamsInfo, idUnpackInfo, idFolder}, testNumber(maxFolders+1)),
+			wantErr: errTooManyFolders,
+		},
+		{
+			name:    "too many pack streams",
+			header:  slices.Concat([]byte{idMainStreamsInfo, idPackInfo, 0x00}, testNumber(maxPackStreams+1)),
+			wantErr: errTooManyPackStreams,
+		},
+		{
+			name: "too many streams",
+			header: slices.Concat([]byte{idMainStreamsInfo}, testPackInfo2, testUnpackInfo2, []byte{
+				idSubStreamsInfo, idNumUnpackStream,
+			}, testNumber(maxStreams), []byte{0x01, idSize}),
+			wantErr: errTooManyStreams,
+		},
+		{
+			name: "too many streams overflow",
+			header: slices.Concat([]byte{idMainStreamsInfo}, testPackInfo2, testUnpackInfo2, []byte{
+				idSubStreamsInfo, idNumUnpackStream,
+			}, testNumber(math.MaxUint64), []byte{0x02, idSize}),
+			wantErr: errTooManyStreams,
+		},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			testAllocs(t, func() {
+				_, err := readHeader(bufio.NewReader(bytes.NewReader(table.header)))
+				assert.ErrorIs(t, err, table.wantErr)
+			})
+		})
+	}
+}
+
+// testArchive returns an archive with the packed streams followed by the
+// header.
+func testArchive(packed, header []byte) []byte {
+	b := make([]byte, 32) //nolint:mnd
+	copy(b, []byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04})
+	binary.LittleEndian.PutUint64(b[12:], uint64(len(packed)))
+	binary.LittleEndian.PutUint64(b[20:], uint64(len(header)))
+	binary.LittleEndian.PutUint32(b[28:], crc32.ChecksumIEEE(header))
+	binary.LittleEndian.PutUint32(b[8:], crc32.ChecksumIEEE(b[12:32]))
+
+	return slices.Concat(b, packed, header)
+}
+
+// TestNewReaderFileCount is the reproducer from GHSA-jc9m-8pww-rhff, a header
+// declaring the maximum number of files without any data to back them, along
+// with the most files allowed, both as a plain header and as an encoded
+// header which declares a large size.
+//
+//nolint:paralleltest
+func TestNewReaderFileCount(t *testing.T) {
+	reproducer := slices.Concat([]byte{idHeader, idFilesInfo}, testMaxCount, []byte{idEnd, idEnd})
+	header := slices.Concat([]byte{idHeader, idFilesInfo}, testMaxFiles, []byte{idEnd, idEnd})
+
+	encoded := func(size uint64) []byte {
+		return slices.Concat([]byte{
+			idEncodedHeader,
+			idPackInfo, 0x00, 0x01, idSize, byte(len(header)), idEnd, //nolint:gosec
+			idUnpackInfo, idFolder, 0x01, 0x00, 0x01, 0x01, 0x00,
+			idCodersUnpackSize,
+		}, testNumber(size), []byte{
+			idEnd, idEnd,
+		})
+	}
+
+	tables := []struct {
+		name    string
+		archive []byte
+		wantErr error
+	}{
+		{
+			name:    "reproducer",
+			archive: testArchive(nil, reproducer),
+			wantErr: errTooManyFiles,
+		},
+		{
+			name:    "plain",
+			archive: testArchive(nil, header),
+			wantErr: errStreamMismatch,
+		},
+		{
+			name:    "encoded",
+			archive: testArchive(header, encoded(maxHeaderSize)),
+			wantErr: errStreamMismatch,
+		},
+		{
+			name:    "encoded too large",
+			archive: testArchive(header, encoded(1<<40)), // 1 TiB
+			wantErr: errHeaderTooLarge,
+		},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			testAllocs(t, func() {
+				_, err := NewReader(bytes.NewReader(table.archive), int64(len(table.archive)))
+				assert.ErrorIs(t, err, table.wantErr)
+			})
+		})
+	}
+}
+
+// TestDeltaTruncated is a file filtered with Delta whose packed stream is
+// shorter than its declared size, which used to make reading it loop forever.
+func TestDeltaTruncated(t *testing.T) {
+	t.Parallel()
+
+	header := []byte{
+		idHeader, idMainStreamsInfo,
+		idPackInfo, 0x00, 0x01, idSize, 0x04, idEnd,
+		idUnpackInfo, idFolder, 0x01, 0x00,
+		0x01, 0x21, 0x03, 0x01, 0x00, // one coder, Delta, distance 1
+		idCodersUnpackSize, 0x64, idEnd, // 100 bytes
+		idEnd,
+		idFilesInfo, 0x01, idEnd,
+		idEnd,
+	}
+	archive := testArchive([]byte{1, 1, 1, 1}, header)
+
+	r, err := NewReader(bytes.NewReader(archive), int64(len(archive)))
+	require.NoError(t, err)
+	require.Len(t, r.File, 1)
+
+	rc, err := r.File[0].Open()
+	require.NoError(t, err)
+
+	defer func() {
+		assert.NoError(t, rc.Close())
+	}()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := io.Copy(io.Discard, rc)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	case <-time.After(10 * time.Second):
+		t.Fatal("reading the file didn't finish")
+	}
+}
+
+func TestCheckPackRange(t *testing.T) {
+	t.Parallel()
+
+	tables := []struct {
+		name     string
+		packInfo *packInfo
+		wantErr  error
+	}{
+		{
+			name: "no pack info",
+		},
+		{
+			name:     "within",
+			packInfo: &packInfo{position: 2, size: []uint64{3, 4}},
+		},
+		{
+			name:     "exact",
+			packInfo: &packInfo{position: 2, size: []uint64{3, 5}},
+		},
+		{
+			name:     "position beyond",
+			packInfo: &packInfo{position: 11, size: []uint64{0}},
+			wantErr:  errPackRange,
+		},
+		{
+			name:     "sizes beyond",
+			packInfo: &packInfo{position: 2, size: []uint64{3, 6}},
+			wantErr:  errPackRange,
+		},
+		{
+			name:     "sizes overflow",
+			packInfo: &packInfo{size: []uint64{2, math.MaxUint64}},
+			wantErr:  errPackRange,
+		},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			t.Parallel()
+
+			si := &streamsInfo{packInfo: table.packInfo}
+			assert.ErrorIs(t, si.checkPackRange(10), table.wantErr)
+		})
+	}
+}
+
+func TestNewReaderPackRange(t *testing.T) {
+	t.Parallel()
+
+	// One file in a folder with a single 10 byte pack stream
+	header := slices.Concat([]byte{idHeader}, testHeader(slices.Concat(testPackInfo1, testUnpackInfo1), 1))
+
+	// An encoded header declaring a pack stream far larger than the
+	// archive, which is otherwise valid
+	inner := slices.Concat([]byte{idHeader, idFilesInfo}, testMaxCount, []byte{idEnd, idEnd})
+	encoded := []byte{
+		idEncodedHeader,
+		idPackInfo, 0x00, 0x01, idSize, 0xf0, 0x00, 0x00, 0x00, 0x40, idEnd, // 1 GiB
+		idUnpackInfo, idFolder, 0x01, 0x00, 0x01, 0x01, 0x00,
+		idCodersUnpackSize, byte(len(inner)), idEnd, //nolint:gosec
+		idEnd,
+	}
+
+	tables := []struct {
+		name    string
+		archive []byte
+		wantErr error
+	}{
+		{
+			name:    "plain",
+			archive: testArchive(make([]byte, 10), header),
+		},
+		{
+			name:    "plain truncated",
+			archive: testArchive(make([]byte, 9), header),
+			wantErr: errPackRange,
+		},
+		{
+			name:    "encoded",
+			archive: testArchive(inner, encoded),
+			wantErr: errPackRange,
+		},
+	}
+
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := NewReader(bytes.NewReader(table.archive), int64(len(table.archive)))
+			if table.wantErr == nil {
+				assert.NoError(t, err)
+
+				return
+			}
+
+			assert.ErrorIs(t, err, table.wantErr)
 		})
 	}
 }

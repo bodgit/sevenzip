@@ -339,7 +339,7 @@ func (si *streamsInfo) folderReader(r io.ReaderAt, folder int, password string) 
 }
 
 type filesInfo struct {
-	file []FileHeader
+	file []File
 }
 
 type header struct {
