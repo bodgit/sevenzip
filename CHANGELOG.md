@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.7](https://github.com/bodgit/sevenzip/compare/v1.6.6...v1.6.7) (2026-12-26)
+
+
+### Bug Fixes
+
+* **brotli:** read all frames of a stream ([#541](https://github.com/bodgit/sevenzip/issues/541)) ([20442d3](https://github.com/bodgit/sevenzip/commit/20442d3561f62c1a8758532605d3b440dce716e5))
+
 ## [1.6.6](https://github.com/bodgit/sevenzip/compare/v1.6.5...v1.6.6) (2026-12-26)
 
 
