@@ -170,6 +170,10 @@ func TestOpenReader(t *testing.T) {
 			file: "brotli.7z",
 		},
 		{
+			name: "brotli multiple frames",
+			file: "brotli_frames.7z",
+		},
+		{
 			name: "zstd",
 			file: "zstd.7z",
 		},
