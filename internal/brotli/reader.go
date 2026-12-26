@@ -82,8 +82,13 @@ func (rc *readCloser) Read(p []byte) (int, error) {
 			return n, fmt.Errorf("brotli: error reading: %w", err)
 		}
 
-		if n > 0 || rc.frames == nil {
+		if rc.frames == nil {
 			return n, err //nolint:wrapcheck
+		}
+
+		// More frames may follow, so don't pass on the end of this one
+		if n > 0 {
+			return n, nil
 		}
 
 		if err := rc.nextFrame(); err != nil {
