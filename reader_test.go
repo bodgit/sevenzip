@@ -516,6 +516,39 @@ func TestFSBackslashNames(t *testing.T) {
 	}
 }
 
+// TestFSDirectoryWithoutAttributes uses an archive whose header has no
+// attributes. 7-Zip treats an entry without a stream that isn't an empty
+// file as a directory, and so should the fs.FS.
+func TestFSDirectoryWithoutAttributes(t *testing.T) {
+	t.Parallel()
+
+	header := []byte{
+		0x01, 0x05, 2, // header, files info, 2 files,
+		0x0e, 1, 0b11000000, // empty stream: both entries
+		0x0f, 1, 0b01000000, // empty file: only the second entry
+		0x11, 13, 0, 'a', 0, 0, 0, 'a', 0, '/', 0, 'x', 0, 0, 0, // names: a, a/x
+		0x00, 0x00, // end of files info, end of header
+	}
+
+	data := []byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0, 4, 0, 0, 0, 0}
+	data = binary.LittleEndian.AppendUint64(data, 0)
+	data = binary.LittleEndian.AppendUint64(data, uint64(len(header)))
+	data = binary.LittleEndian.AppendUint32(data, crc32.ChecksumIEEE(header))
+	binary.LittleEndian.PutUint32(data[8:12], crc32.ChecksumIEEE(data[12:32]))
+	data = append(data, header...)
+
+	r, err := sevenzip.NewReader(bytes.NewReader(data), int64(len(data)))
+	require.NoError(t, err)
+	require.Len(t, r.File, 2)
+	require.Equal(t, "a/", r.File[0].Name)
+	require.True(t, r.File[0].FileInfo().IsDir())
+	require.False(t, r.File[1].FileInfo().IsDir())
+
+	if err := fstest.TestFS(r, "a/x"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestBraRead is a separate test as the example archive cannot be added to
 // the existing test cases in TestOpenReader as it triggers an error in the
 // LZMA library which is unrelated to the bug that it is a test case for.
