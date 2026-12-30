@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.8](https://github.com/bodgit/sevenzip/compare/v1.6.7...v1.6.8) (2026-12-30)
+
+
+### Bug Fixes
+
+* match 7-Zip's substream CRC count when folder CRCs are defined ([#539](https://github.com/bodgit/sevenzip/issues/539)) ([bca70f2](https://github.com/bodgit/sevenzip/commit/bca70f28a0c99386e36336b3061dd07dbce618cd))
+
 ## [1.6.7](https://github.com/bodgit/sevenzip/compare/v1.6.6...v1.6.7) (2026-12-26)
 
 
