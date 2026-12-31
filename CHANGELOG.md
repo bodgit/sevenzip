@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.9](https://github.com/bodgit/sevenzip/compare/v1.6.8...v1.6.9) (2026-12-31)
+
+
+### Bug Fixes
+
+* recognize directories in archives without attributes ([#547](https://github.com/bodgit/sevenzip/issues/547)) ([173e458](https://github.com/bodgit/sevenzip/commit/173e4582a941f12f7916ce56f401d7b6ce354ffd))
+* treat entries without a stream as directories ([173e458](https://github.com/bodgit/sevenzip/commit/173e4582a941f12f7916ce56f401d7b6ce354ffd))
+
 ## [1.6.8](https://github.com/bodgit/sevenzip/compare/v1.6.7...v1.6.8) (2026-12-30)
 
 
