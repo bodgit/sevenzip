@@ -237,3 +237,32 @@ func TestReadCloserClosePool(t *testing.T) {
 	_, ok = r.pool[f2.folder].Get(f2.offset + 1)
 	assert.False(t, ok)
 }
+
+func TestSubStreamsInfoFolder(t *testing.T) {
+	t.Parallel()
+
+	// Folders with no streams are never the folder of a stream
+	s := &subStreamsInfo{
+		streams: []uint64{0, 2, 0, 1, 3, 0},
+		end:     []uint64{0, 2, 2, 3, 6, 6},
+	}
+
+	tables := []struct {
+		stream  uint64
+		folder  int
+		streams uint64
+	}{
+		{0, 1, 2},
+		{1, 1, 2},
+		{2, 3, 1},
+		{3, 4, 3},
+		{5, 4, 3},
+		{6, 5, 0}, // Past the end is the last folder, as before
+	}
+
+	for _, table := range tables {
+		folder, streams := s.folder(table.stream)
+		assert.Equal(t, table.folder, folder, "stream %d", table.stream)
+		assert.Equal(t, table.streams, streams, "stream %d", table.stream)
+	}
+}

@@ -670,6 +670,13 @@ func readSubStreamsInfo(r util.Reader, unpack *unpackInfo) (*subStreamsInfo, err
 		return nil, err
 	}
 
+	// countStreams has checked the total can't overflow
+	s.end = make([]uint64, len(s.streams))
+	for i, total := 0, uint64(0); i < len(s.streams); i++ {
+		total += s.streams[i]
+		s.end[i] = total
+	}
+
 	// Sizes are required if any folder has more than one stream
 	if id != idSize && slices.ContainsFunc(s.streams, func(v uint64) bool { return v > 1 }) {
 		return nil, errMissingSubStreamSizes
@@ -783,6 +790,22 @@ func (si *streamsInfo) checkPackStreams() error {
 
 	if streams != uint64(len(si.packInfo.size)) {
 		return errPackStreamMismatch
+	}
+
+	// Work out where each folder's pack streams start, once, rather than
+	// adding up the sizes of all of the previous folders on every open
+	si.offset = make([]uint64, len(si.unpackInfo.folder))
+
+	var offset, stream uint64
+
+	for i, f := range si.unpackInfo.folder {
+		si.offset[i] = offset
+
+		for _, size := range si.packInfo.size[stream : stream+f.packedStreams] {
+			offset += size
+		}
+
+		stream += f.packedStreams
 	}
 
 	return nil
