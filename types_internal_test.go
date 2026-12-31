@@ -1058,3 +1058,69 @@ func TestNewReaderSubStreamCRCs(t *testing.T) {
 		assert.Equal(t, f.CRC32, crc32.ChecksumIEEE(got))
 	}
 }
+
+// TestNewReaderManyFolders is from GHSA-px2m-xq55-6489, an archive with one
+// file in each of many folders. Finding the folder of each file used to add
+// up the streams of all of the previous folders, so opening it took time
+// proportional to the number of files multiplied by the number of folders.
+func TestNewReaderManyFolders(t *testing.T) {
+	t.Parallel()
+
+	const folders = 1 << 18
+
+	// Each folder is one byte copied from its own pack stream
+	packed := make([]byte, folders)
+	for i := range packed {
+		packed[i] = byte(i)
+	}
+
+	count := testNumber(folders)
+	header := slices.Concat(
+		[]byte{idHeader, idMainStreamsInfo, idPackInfo, 0x00}, count, []byte{idSize},
+		bytes.Repeat([]byte{0x01}, folders),
+		[]byte{idEnd, idUnpackInfo, idFolder}, count, []byte{0x00},
+		bytes.Repeat([]byte{0x01, 0x01, 0x00}, folders), // one copy coder
+		[]byte{idCodersUnpackSize}, bytes.Repeat([]byte{0x01}, folders),
+		[]byte{idEnd, idSubStreamsInfo, idNumUnpackStream},
+		bytes.Repeat([]byte{0x01}, folders),
+		[]byte{idEnd, idEnd, idFilesInfo}, count, []byte{idEnd, idEnd},
+	)
+	archive := testArchive(packed, header)
+
+	done := make(chan struct{})
+
+	var (
+		r   *Reader
+		err error
+	)
+
+	go func() {
+		defer close(done)
+
+		r, err = NewReader(bytes.NewReader(archive), int64(len(archive)))
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("opening the archive didn't finish")
+	}
+
+	require.NoError(t, err)
+	require.Len(t, r.File, folders)
+
+	for i, f := range r.File {
+		require.Equal(t, i, f.folder)
+	}
+
+	// Each file is read from its own folder's pack stream
+	for _, i := range []int{0, 1, folders / 2, folders - 1} {
+		rc, err := r.File[i].Open()
+		require.NoError(t, err)
+
+		got, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		assert.Equal(t, []byte{byte(i)}, got) //nolint:gosec
+	}
+}

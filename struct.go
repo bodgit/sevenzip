@@ -9,6 +9,7 @@ import (
 	"io"
 	iofs "io/fs"
 	"path"
+	"sort"
 	"time"
 
 	"github.com/bodgit/plumbing"
@@ -201,12 +202,34 @@ type subStreamsInfo struct {
 	streams []uint64
 	size    []uint64
 	digest  []uint32
+
+	// end is the running total of streams, so end[i] is one past the last
+	// stream of folder i. It means a stream's folder can be found with a
+	// binary search rather than adding up the streams every time.
+	end []uint64
+}
+
+// folder returns the folder of the given stream along with the number of
+// streams in that folder.
+func (s *subStreamsInfo) folder(stream uint64) (int, uint64) {
+	folder := sort.Search(len(s.end), func(i int) bool {
+		return stream < s.end[i]
+	})
+
+	// Match the previous behaviour of using the last folder
+	folder = min(folder, len(s.end)-1)
+
+	return folder, s.streams[folder]
 }
 
 type streamsInfo struct {
 	packInfo       *packInfo
 	unpackInfo     *unpackInfo
 	subStreamsInfo *subStreamsInfo
+
+	// offset is the offset of the first pack stream of each folder
+	// relative to the pack position.
+	offset []uint64
 }
 
 func (si *streamsInfo) Folders() int {
@@ -225,13 +248,8 @@ func (si *streamsInfo) FileFolderAndSize(file int) (int, uint64, uint32) {
 	)
 
 	if si.subStreamsInfo != nil {
-		total := uint64(0)
-
-		for folder, streams = range si.subStreamsInfo.streams {
-			total += streams
-			if uint64(file) < total { //nolint:gosec
-				break
-			}
+		if len(si.subStreamsInfo.streams) > 0 {
+			folder, streams = si.subStreamsInfo.folder(uint64(file)) //nolint:gosec
 		}
 
 		if len(si.subStreamsInfo.digest) > 0 {
@@ -251,17 +269,7 @@ func (si *streamsInfo) FileFolderAndSize(file int) (int, uint64, uint32) {
 }
 
 func (si *streamsInfo) folderOffset(folder int) int64 {
-	offset := uint64(0)
-
-	for i, k := 0, uint64(0); i < folder; i++ {
-		for j := k; j < k+si.unpackInfo.folder[i].packedStreams; j++ {
-			offset += si.packInfo.size[j]
-		}
-
-		k += si.unpackInfo.folder[i].packedStreams
-	}
-
-	return int64(si.packInfo.position + offset) //nolint:gosec
+	return int64(si.packInfo.position + si.offset[folder]) //nolint:gosec
 }
 
 //nolint:cyclop,funlen,lll
