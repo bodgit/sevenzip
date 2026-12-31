@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.10](https://github.com/bodgit/sevenzip/compare/v1.6.9...v1.6.10) (2026-12-31)
+
+
+### Bug Fixes
+
+* find the folder of each file without rescanning the folders ([#549](https://github.com/bodgit/sevenzip/issues/549)) ([6dcef46](https://github.com/bodgit/sevenzip/commit/6dcef4655480d9c8cca341fbd6ce2a9a97332350))
+
 ## [1.6.9](https://github.com/bodgit/sevenzip/compare/v1.6.8...v1.6.9) (2026-12-31)
 
 
