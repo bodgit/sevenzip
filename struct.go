@@ -420,6 +420,12 @@ func (h *FileHeader) Mode() (mode iofs.FileMode) {
 		mode = msdosModeToFileMode(h.Attributes)
 	}
 
+	// When attributes are absent they don't record a directory. 7-Zip still
+	// treats an entry with no stream that isn't an empty file as a directory.
+	if h.Attributes == 0 && h.isEmptyStream && !h.isEmptyFile {
+		mode = iofs.ModeDir | 0o777
+	}
+
 	return
 }
 
