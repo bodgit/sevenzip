@@ -8,6 +8,7 @@ import (
 	"hash"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -545,6 +546,40 @@ func TestFSDirectoryWithoutAttributes(t *testing.T) {
 	require.False(t, r.File[1].FileInfo().IsDir())
 
 	if err := fstest.TestFS(r, "a/x"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFSDotNames checks that entries whose names clean to "." or ".." do
+// not show up in the fs.FS root listing, where neither is a valid name.
+func TestFSDotNames(t *testing.T) {
+	t.Parallel()
+
+	header := []byte{
+		0x01, 0x05, 3, // header, files info, 3 files,
+		0x0e, 1, 0b11100000, // empty stream: all entries
+		0x0f, 1, 0b00100000, // empty file: only the third entry
+		0x11, 15, 0, '.', 0, '.', 0, 0, 0, '.', 0, 0, 0, 'x', 0, 0, 0, // names: .., ., x
+		0x00, 0x00, // end of files info, end of header
+	}
+
+	data := []byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c, 0, 4, 0, 0, 0, 0}
+	data = binary.LittleEndian.AppendUint64(data, 0)
+	data = binary.LittleEndian.AppendUint64(data, uint64(len(header)))
+	data = binary.LittleEndian.AppendUint32(data, crc32.ChecksumIEEE(header))
+	binary.LittleEndian.PutUint32(data[8:12], crc32.ChecksumIEEE(data[12:32]))
+	data = append(data, header...)
+
+	r, err := sevenzip.NewReader(bytes.NewReader(data), int64(len(data)))
+	require.NoError(t, err)
+	require.Len(t, r.File, 3)
+
+	entries, err := fs.ReadDir(r, ".")
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "x", entries[0].Name())
+
+	if err := fstest.TestFS(r, "x"); err != nil {
 		t.Fatal(err)
 	}
 }

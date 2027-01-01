@@ -696,6 +696,10 @@ func toValidName(name string) string {
 		p = p[len("../"):]
 	}
 
+	if p == "." || p == ".." {
+		return ""
+	}
+
 	return p
 }
 
