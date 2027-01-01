@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.11](https://github.com/bodgit/sevenzip/compare/v1.6.10...v1.6.11) (2027-01-01)
+
+
+### Bug Fixes
+
+* keep "." and ".." entries out of the fs.FS root listing ([#552](https://github.com/bodgit/sevenzip/issues/552)) ([b685a1f](https://github.com/bodgit/sevenzip/commit/b685a1f94c6fa8e0fc6a3790ea74d6c7df5c6a16))
+
 ## [1.6.10](https://github.com/bodgit/sevenzip/compare/v1.6.9...v1.6.10) (2026-12-31)
 
 
