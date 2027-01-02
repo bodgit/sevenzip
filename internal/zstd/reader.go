@@ -29,12 +29,21 @@ func (rc *readCloser) Close() error {
 		return errAlreadyClosed
 	}
 
-	if err := rc.c.Close(); err != nil {
-		return fmt.Errorf("zstd: error closing: %w", err)
+	c, r := rc.c, rc.r
+	rc.c, rc.r = nil, nil
+
+	// Stop the decoder before pooling it. If the stream wasn't read to the
+	// end, its goroutines are still running and they keep it reachable, so
+	// it would never be garbage collected or closed by its finalizer.
+	if err := r.Reset(nil); err != nil {
+		r.Close()
+	} else {
+		zstdReaderPool.Put(r)
 	}
 
-	zstdReaderPool.Put(rc.r)
-	rc.c, rc.r = nil, nil
+	if err := c.Close(); err != nil {
+		return fmt.Errorf("zstd: error closing: %w", err)
+	}
 
 	return nil
 }
