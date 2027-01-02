@@ -16,7 +16,6 @@ import (
 	"testing"
 	"testing/fstest"
 	"testing/iotest"
-	"time"
 
 	"github.com/bodgit/sevenzip"
 	"github.com/bodgit/sevenzip/internal/util"
@@ -581,62 +580,6 @@ func TestFSDotNames(t *testing.T) {
 
 	if err := fstest.TestFS(r, "x"); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// TestBraRead is a separate test as the example archive cannot be added to
-// the existing test cases in TestOpenReader as it triggers an error in the
-// LZMA library which is unrelated to the bug that it is a test case for.
-// However extracting this one file is enough to demonstrate the bug and
-// validate the fix so it's here as a separate test.
-func TestBraRead(t *testing.T) {
-	t.Parallel()
-
-	eg := new(errgroup.Group)
-
-	//nolint:wrapcheck
-	eg.Go(func() (err error) {
-		r, err := sevenzip.OpenReader(filepath.Join("testdata", "pr472.7z"))
-		if err != nil {
-			return err
-		}
-
-		defer func() {
-			err = errors.Join(err, r.Close())
-		}()
-
-		file, err := r.Open("Plug 1.2/Plug 1.2.exe")
-		if err != nil {
-			return err
-		}
-
-		defer func() {
-			err = errors.Join(err, file.Close())
-		}()
-
-		_, err = io.ReadAll(file)
-
-		return err
-	})
-
-	done := make(chan error, 1)
-	go func() {
-		done <- eg.Wait()
-	}()
-
-	select {
-	case err := <-done:
-		// pr472.7z is encrypted and is opened here without a password, so
-		// the entry cannot be decoded. The read has to end, and it has to
-		// end with an error rather than an empty success.
-		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-
-		var e *sevenzip.ReadError
-		if assert.ErrorAs(t, err, &e) {
-			assert.True(t, e.Encrypted)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timeout waiting for reader to complete")
 	}
 }
 

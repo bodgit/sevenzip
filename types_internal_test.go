@@ -647,46 +647,73 @@ func TestNewReaderFileCount(t *testing.T) {
 	}
 }
 
-// TestDeltaTruncated is a file filtered with Delta whose packed stream is
-// shorter than its declared size, which used to make reading it loop forever.
-func TestDeltaTruncated(t *testing.T) {
+// TestFilterTruncated is a file filtered with Delta or BCJ whose packed stream
+// is shorter than its declared size. Reading past the end of the packed stream
+// used to make both filters return no data without an error, so reading the
+// file looped forever.
+func TestFilterTruncated(t *testing.T) {
 	t.Parallel()
 
-	header := []byte{
-		idHeader, idMainStreamsInfo,
-		idPackInfo, 0x00, 0x01, idSize, 0x04, idEnd,
-		idUnpackInfo, idFolder, 0x01, 0x00,
-		0x01, 0x21, 0x03, 0x01, 0x00, // one coder, Delta, distance 1
-		idCodersUnpackSize, 0x64, idEnd, // 100 bytes
-		idEnd,
-		idFilesInfo, 0x01, idEnd,
-		idEnd,
+	tables := []struct {
+		name  string
+		coder []byte
+	}{
+		{
+			name:  "delta",
+			coder: []byte{0x21, 0x03, 0x01, 0x00}, // Delta, distance 1
+		},
+		{
+			name:  "bcj",
+			coder: []byte{0x04, 0x03, 0x03, 0x01, 0x03}, // BCJ x86
+		},
 	}
-	archive := testArchive([]byte{1, 1, 1, 1}, header)
 
-	r, err := NewReader(bytes.NewReader(archive), int64(len(archive)))
-	require.NoError(t, err)
-	require.Len(t, r.File, 1)
+	for _, table := range tables {
+		t.Run(table.name, func(t *testing.T) {
+			t.Parallel()
 
-	rc, err := r.File[0].Open()
-	require.NoError(t, err)
+			header := slices.Concat(
+				[]byte{
+					idHeader, idMainStreamsInfo,
+					idPackInfo, 0x00, 0x01, idSize, 0x04, idEnd,
+					idUnpackInfo, idFolder, 0x01, 0x00,
+					0x01, // one coder
+				},
+				table.coder,
+				[]byte{
+					idCodersUnpackSize, 0x64, idEnd, // 100 bytes
+					idEnd,
+					idFilesInfo, 0x01, idEnd,
+					idEnd,
+				},
+			)
+			archive := testArchive([]byte{1, 1, 1, 1}, header)
 
-	defer func() {
-		assert.NoError(t, rc.Close())
-	}()
+			r, err := NewReader(bytes.NewReader(archive), int64(len(archive)))
+			require.NoError(t, err)
+			require.Len(t, r.File, 1)
 
-	done := make(chan error, 1)
+			rc, err := r.File[0].Open()
+			require.NoError(t, err)
 
-	go func() {
-		_, err := io.Copy(io.Discard, rc)
-		done <- err
-	}()
+			defer func() {
+				assert.NoError(t, rc.Close())
+			}()
 
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	case <-time.After(10 * time.Second):
-		t.Fatal("reading the file didn't finish")
+			done := make(chan error, 1)
+
+			go func() {
+				_, err := io.Copy(io.Discard, rc)
+				done <- err
+			}()
+
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			case <-time.After(10 * time.Second):
+				t.Fatal("reading the file didn't finish")
+			}
+		})
 	}
 }
 
