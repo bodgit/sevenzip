@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.12](https://github.com/bodgit/sevenzip/compare/v1.6.11...v1.6.12) (2027-01-02)
+
+
+### Bug Fixes
+
+* limit the PPMd memory size ([2ed69ef](https://github.com/bodgit/sevenzip/commit/2ed69ef4c7026a61fbe867f8c18592df7848faa0))
+* stop Zstandard decoders before pooling them ([2ed69ef](https://github.com/bodgit/sevenzip/commit/2ed69ef4c7026a61fbe867f8c18592df7848faa0))
+
 ## [1.6.11](https://github.com/bodgit/sevenzip/compare/v1.6.10...v1.6.11) (2027-01-01)
 
 
