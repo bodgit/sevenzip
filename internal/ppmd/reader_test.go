@@ -3,6 +3,7 @@ package ppmd
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -47,5 +48,20 @@ func TestReadCorruptStream(t *testing.T) {
 	// The decoder is left in an unknown state so keep failing
 	if _, err = rc.Read(make([]byte, 1)); !errors.Is(err, errCorruptData) {
 		t.Fatalf("expected errCorruptData on second read, got %v", err)
+	}
+}
+
+func TestNewReaderMemoryTooLarge(t *testing.T) {
+	for _, memory := range []uint32{
+		maxMemory + 1,
+		0xc0000000, // 3 GiB
+		0xffffffdb, // The largest the decoder accepts, which overflows its heap size
+	} {
+		props := binary.LittleEndian.AppendUint32([]byte{6}, memory)
+
+		_, err := NewReader(props, 1, []io.ReadCloser{dummyReadCloser{bytes.NewReader(nil)}})
+		if !errors.Is(err, errMemoryTooLarge) {
+			t.Errorf("memory %#x: expected errMemoryTooLarge, got %v", memory, err)
+		}
 	}
 }

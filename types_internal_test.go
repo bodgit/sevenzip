@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"hash/crc32"
 	"io"
 	"math"
@@ -1123,4 +1124,20 @@ func TestNewReaderManyFolders(t *testing.T) {
 		require.NoError(t, rc.Close())
 		assert.Equal(t, []byte{byte(i)}, got) //nolint:gosec
 	}
+}
+
+// TestNewReaderPPMdMemory is the reproducer from GHSA-m9r3-2x4v-q8vh, an
+// encoded header compressed with PPMd declaring the largest memory size the
+// decoder accepts. Its heap size calculation overflowed and NewReader
+// panicked.
+func TestNewReaderPPMdMemory(t *testing.T) {
+	t.Parallel()
+
+	archive, err := hex.DecodeString("" +
+		"377abcaf271c00042b0fbdfd00000000000000001a0000000000000055" +
+		"1d67a017060001090000070b010001230304010502dbffffff0c010000")
+	require.NoError(t, err)
+
+	_, err = NewReader(bytes.NewReader(archive), int64(len(archive)))
+	require.ErrorContains(t, err, "ppmd: memory size too large")
 }
